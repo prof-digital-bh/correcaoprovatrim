@@ -4,7 +4,6 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Correção de Provas</title>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <style>
   :root{
@@ -356,14 +355,14 @@
       </div>
       <div class="stepper" style="margin-top:16px;">
         <span id="step-aluno">1 · aluno</span>
-        <span id="step-gabarito">2 · prova (QR)</span>
+        <span id="step-gabarito">2 · prova</span>
         <span id="step-respostas">3 · respostas</span>
       </div>
       <label for="cor-gabarito-select">Prova (ID do gabarito)</label>
       <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
         <select id="cor-gabarito-select" style="max-width:260px;"></select>
-        <button class="btn secondary" id="btn-ler-qr">📷 Ler QR Code</button>
-        <span class="pill" id="qr-raw-pill" style="display:none;"></span>
+        <button class="btn secondary" id="btn-ler-foto">📷 Ler folha de respostas (foto)</button>
+        <input type="file" id="input-foto-folha" accept="image/*" capture="environment" style="display:none;">
       </div>
     </div>
 
@@ -417,13 +416,19 @@
 
 </main>
 
-<!-- QR modal -->
-<div class="modal-backdrop" id="qr-modal">
-  <div class="modal">
-    <h3 style="margin-top:0;">Aponte a câmera para o QR Code da prova</h3>
-    <video id="qr-video" playsinline muted></video>
-    <div class="status" id="qr-status">Iniciando câmera…</div>
-    <button class="btn secondary" id="btn-fechar-qr">Cancelar</button>
+<!-- Modal de leitura da folha de respostas por foto -->
+<div class="modal-backdrop" id="foto-modal">
+  <div class="modal" style="max-width:560px;">
+    <h3 style="margin-top:0;" id="foto-modal-titulo">Toque nos 4 quadrados pretos dos cantos da grade</h3>
+    <div class="status" id="foto-status">Toque na ordem: superior-esquerdo → superior-direito → inferior-esquerdo → inferior-direito.</div>
+    <div style="overflow:auto; max-height:60vh; border:1px solid var(--paper-line); border-radius:4px;">
+      <canvas id="foto-canvas" style="display:block; max-width:100%; touch-action:manipulation; cursor:crosshair;"></canvas>
+    </div>
+    <div style="display:flex; gap:10px; margin-top:12px; flex-wrap:wrap;">
+      <button class="btn" id="btn-confirmar-foto" disabled>Confirmar leitura</button>
+      <button class="btn secondary" id="btn-reiniciar-pontos">Reiniciar pontos</button>
+      <button class="btn secondary" id="btn-fechar-foto">Cancelar</button>
+    </div>
   </div>
 </div>
 
@@ -680,8 +685,6 @@ const SEED_GABARITOS = [
 SEED_GABARITOS.forEach(g => { state.gabaritos[g.id] = g; });
 
 let editingGabaritoId = null;
-let qrStream = null;
-let qrRaf = null;
 
 /* ============================================================
    HELPERS
@@ -1064,82 +1067,180 @@ document.getElementById('btn-salvar-correcao').addEventListener('click', ()=>{
 document.getElementById('btn-nova-correcao').addEventListener('click', ()=>{
   document.getElementById('cor-aluno').value = '';
   document.getElementById('cor-tabela-card').style.display = 'none';
-  document.getElementById('qr-raw-pill').style.display = 'none';
   updateStepper();
   refreshAlunoSelector();
 });
 
 /* ---- QR reading ---- */
-document.getElementById('btn-ler-qr').addEventListener('click', abrirQrModal);
-document.getElementById('btn-fechar-qr').addEventListener('click', fecharQrModal);
+/* ============================================================
+   LEITURA DA FOLHA DE RESPOSTAS POR FOTO (sem QR)
+   ------------------------------------------------------------
+   A folha impressa tem 4 marcadores quadrados pretos nos cantos
+   da grade de bolhas (2 acima da linha "a b c d" do cabeçalho,
+   2 abaixo da linha "a b c d" do rodapé). O professor toca nesses
+   4 pontos na foto; a partir deles calculamos por interpolação
+   bilinear a posição de cada bolha (calibrada a partir das folhas
+   modelo) e medimos o quanto cada uma está escurecida.
+   ============================================================ */
+const FOTO = {
+  img: null,
+  scale: 1,       // fator entre pixel do canvas exibido e pixel real da imagem
+  pontos: [],     // até 4 pontos {x,y} em coordenadas REAIS da imagem
+};
+// frações horizontais das colunas a/b/c/d, calibradas nas folhas-modelo
+const COL_FRACOES = { a: 0.008, b: 0.254, c: 0.495, d: 0.759 };
+// fração vertical da questão i (1-indexado) dentre nRows linhas totais (objetivas+discursivas)
+function fracaoVertical(i, nRows){ return (1.75 + (i-1)) / (nRows + 2.84); }
 
-function abrirQrModal(){
-  document.getElementById('qr-modal').classList.add('open');
-  const status = document.getElementById('qr-status');
-  status.textContent = 'Iniciando câmera…';
-  navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
-    .then(stream=>{
-      qrStream = stream;
-      const video = document.getElementById('qr-video');
-      video.srcObject = stream;
-      video.setAttribute('playsinline', true);
-      video.play();
-      status.textContent = 'Procurando QR Code…';
-      scanLoop();
-    })
-    .catch(err=>{
-      status.textContent = 'Não foi possível acessar a câmera. Digite o ID da prova manualmente no campo acima.';
-    });
-}
-function scanLoop(){
-  const video = document.getElementById('qr-video');
-  const canvas = document.createElement('canvas');
+document.getElementById('btn-ler-foto').addEventListener('click', ()=>{
+  const alunoId = document.getElementById('cor-aluno').value;
+  const gabaritoId = document.getElementById('cor-gabarito-select').value;
+  if(!alunoId){ toast('Selecione o aluno antes.', true); return; }
+  if(!gabaritoId){ toast('Selecione a prova (gabarito) antes.', true); return; }
+  if(document.getElementById('cor-tabela-card').style.display === 'none'){
+    buildCorrecaoTable(gabaritoId);
+  }
+  document.getElementById('input-foto-folha').click();
+});
+
+document.getElementById('input-foto-folha').addEventListener('change', (e)=>{
+  const file = e.target.files[0];
+  e.target.value = '';
+  if(!file) return;
+  const img = new Image();
+  img.onload = ()=>{
+    FOTO.img = img;
+    FOTO.pontos = [];
+    abrirFotoModal();
+  };
+  img.onerror = ()=> toast('Não foi possível abrir essa foto.', true);
+  img.src = URL.createObjectURL(file);
+});
+
+function abrirFotoModal(){
+  const canvas = document.getElementById('foto-canvas');
   const ctx = canvas.getContext('2d');
-  function tick(){
-    if(!qrStream) return;
-    if(video.readyState === video.HAVE_ENOUGH_DATA){
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const imgData = ctx.getImageData(0,0,canvas.width,canvas.height);
-      const code = jsQR(imgData.data, imgData.width, imgData.height);
-      if(code && code.data){
-        processQrResult(code.data);
-        return;
+  const MAX_W = 900;
+  const escala = Math.min(1, MAX_W / FOTO.img.naturalWidth);
+  canvas.width = Math.round(FOTO.img.naturalWidth * escala);
+  canvas.height = Math.round(FOTO.img.naturalHeight * escala);
+  FOTO.scale = escala;
+  ctx.drawImage(FOTO.img, 0, 0, canvas.width, canvas.height);
+  document.getElementById('foto-status').textContent = 'Toque na ordem: superior-esquerdo → superior-direito → inferior-esquerdo → inferior-direito.';
+  document.getElementById('btn-confirmar-foto').disabled = true;
+  document.getElementById('foto-modal').classList.add('open');
+}
+function redesenharFoto(){
+  const canvas = document.getElementById('foto-canvas');
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(FOTO.img, 0, 0, canvas.width, canvas.height);
+  const labels = ['1 · sup-esq','2 · sup-dir','3 · inf-esq','4 · inf-dir'];
+  FOTO.pontos.forEach((p,i)=>{
+    const cx = p.x * FOTO.scale, cy = p.y * FOTO.scale;
+    ctx.strokeStyle = '#b8862f'; ctx.fillStyle = 'rgba(184,134,47,0.25)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(cx, cy, 10, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#1f2a44'; ctx.font = 'bold 12px sans-serif';
+    ctx.fillText(labels[i], cx+12, cy-8);
+  });
+}
+document.getElementById('foto-canvas').addEventListener('click', (e)=>{
+  if(FOTO.pontos.length >= 4) return;
+  const canvas = document.getElementById('foto-canvas');
+  const rect = canvas.getBoundingClientRect();
+  // coordenadas do clique relativas ao canvas exibido, convertidas para pixels reais do canvas
+  const cxDisplay = (e.clientX - rect.left) * (canvas.width / rect.width);
+  const cyDisplay = (e.clientY - rect.top) * (canvas.height / rect.height);
+  FOTO.pontos.push({ x: cxDisplay / FOTO.scale, y: cyDisplay / FOTO.scale });
+  redesenharFoto();
+  const status = document.getElementById('foto-status');
+  const restantes = ['superior-esquerdo','superior-direito','inferior-esquerdo','inferior-direito'];
+  if(FOTO.pontos.length < 4){
+    status.textContent = 'Agora toque no marcador ' + restantes[FOTO.pontos.length] + '.';
+  } else {
+    status.textContent = '4 pontos marcados. Confira e toque em "Confirmar leitura", ou reinicie se algum ponto ficou errado.';
+    document.getElementById('btn-confirmar-foto').disabled = false;
+  }
+});
+document.getElementById('btn-reiniciar-pontos').addEventListener('click', ()=>{
+  FOTO.pontos = [];
+  document.getElementById('btn-confirmar-foto').disabled = true;
+  redesenharFoto();
+  document.getElementById('foto-status').textContent = 'Toque na ordem: superior-esquerdo → superior-direito → inferior-esquerdo → inferior-direito.';
+});
+document.getElementById('btn-fechar-foto').addEventListener('click', fecharFotoModal);
+function fecharFotoModal(){
+  document.getElementById('foto-modal').classList.remove('open');
+}
+
+// interpolação bilinear entre os 4 cantos tocados (TL,TR,BL,BR), fx e fy de 0 a 1
+function pontoNaGrade(fx, fy){
+  const [TL,TR,BL,BR] = FOTO.pontos;
+  const topX = TL.x + (TR.x-TL.x)*fx, topY = TL.y + (TR.y-TL.y)*fx;
+  const botX = BL.x + (BR.x-BL.x)*fx, botY = BL.y + (BR.y-BL.y)*fx;
+  return { x: topX + (botX-topX)*fy, y: topY + (botY-topY)*fy };
+}
+
+document.getElementById('btn-confirmar-foto').addEventListener('click', ()=>{
+  const gabaritoId = document.getElementById('cor-gabarito-select').value;
+  const g = state.gabaritos[gabaritoId];
+  if(!g){ toast('Gabarito não encontrado.', true); fecharFotoModal(); return; }
+  const nRows = g.questoes.length + g.discursivas.length;
+
+  // canvas de trabalho na resolução REAL da foto, para medir escurecimento
+  const work = document.createElement('canvas');
+  work.width = FOTO.img.naturalWidth;
+  work.height = FOTO.img.naturalHeight;
+  const wctx = work.getContext('2d');
+  wctx.drawImage(FOTO.img, 0, 0);
+  const imgData = wctx.getImageData(0, 0, work.width, work.height).data;
+  function luminancia(x, y){
+    x = Math.round(x); y = Math.round(y);
+    if(x<0||y<0||x>=work.width||y>=work.height) return 255;
+    const idx = (y*work.width + x) * 4;
+    return 0.299*imgData[idx] + 0.587*imgData[idx+1] + 0.114*imgData[idx+2];
+  }
+  // raio de amostragem aproximado, em px reais, a partir da distância entre marcadores
+  const distX = Math.hypot(FOTO.pontos[1].x-FOTO.pontos[0].x, FOTO.pontos[1].y-FOTO.pontos[0].y);
+  const distY = Math.hypot(FOTO.pontos[2].x-FOTO.pontos[0].x, FOTO.pontos[2].y-FOTO.pontos[0].y);
+  const raioX = Math.max(4, distX * 0.055);
+  const raioY = Math.max(4, (distY / (nRows + 2.84)) * 0.38);
+
+  function darknessEm(fx, fy){
+    const c = pontoNaGrade(fx, fy);
+    let soma = 0, n = 0;
+    const passo = Math.max(1, Math.round(Math.min(raioX,raioY)/4));
+    for(let dx=-raioX; dx<=raioX; dx+=passo){
+      for(let dy=-raioY; dy<=raioY; dy+=passo){
+        soma += luminancia(c.x+dx, c.y+dy); n++;
       }
     }
-    qrRaf = requestAnimationFrame(tick);
+    return soma / n; // menor = mais escuro
   }
-  qrRaf = requestAnimationFrame(tick);
-}
-function fecharQrModal(){
-  if(qrRaf) cancelAnimationFrame(qrRaf);
-  if(qrStream){ qrStream.getTracks().forEach(t=>t.stop()); qrStream = null; }
-  document.getElementById('qr-modal').classList.remove('open');
-}
-function processQrResult(raw){
-  fecharQrModal();
-  const pill = document.getElementById('qr-raw-pill');
-  pill.style.display = 'inline-block';
-  pill.textContent = 'QR lido: ' + raw;
-  // try to match a numeric ID like 3200220.0 against known gabaritos of the selected tipo
-  const tipo = document.getElementById('cor-tipo').value;
-  const candidates = Object.keys(state.gabaritos).filter(id => state.gabaritos[id].tipo === tipo);
-  let match = candidates.find(id => raw.includes(id));
-  if(!match){
-    const numMatch = raw.match(/\d+(\.\d+)?/);
-    if(numMatch) match = candidates.find(id => id.includes(numMatch[0]) || numMatch[0].includes(id));
-  }
-  const sel = document.getElementById('cor-gabarito-select');
-  if(match){
-    sel.value = match;
-    buildCorrecaoTable(match);
-    toast('Prova identificada: ' + match);
-  } else {
-    toast('QR lido, mas nenhum gabarito correspondente foi encontrado. Selecione manualmente.', true);
-  }
-  updateStepper();
-}
+
+  let aplicadas = 0, semMarcacao = 0;
+  g.questoes.forEach(q=>{
+    const fy = fracaoVertical(q.num, nRows);
+    const vals = { a: darknessEm(COL_FRACOES.a, fy), b: darknessEm(COL_FRACOES.b, fy),
+                   c: darknessEm(COL_FRACOES.c, fy), d: darknessEm(COL_FRACOES.d, fy) };
+    const entradas = Object.entries(vals).sort((x,y)=>x[1]-y[1]); // mais escuro primeiro
+    const [letraEscura, valorEscuro] = entradas[0];
+    const baseline = (entradas[2][1] + entradas[3][1]) / 2; // média das 2 mais claras = "vazio" nesta foto
+    if(baseline - valorEscuro > 7){
+      const grupo = document.querySelector(`.bubble-group[data-num="${q.num}"]`);
+      if(grupo){
+        grupo.querySelectorAll('.bubble').forEach(b=>b.classList.remove('selected'));
+        const alvo = grupo.querySelector(`.bubble[data-letra="${letraEscura}"]`);
+        if(alvo) alvo.classList.add('selected');
+        aplicadas++;
+      }
+    } else {
+      semMarcacao++;
+    }
+  });
+  recomputeCorrecao();
+  fecharFotoModal();
+  toast(`Leitura aplicada: ${aplicadas} de ${g.questoes.length} questões identificadas` + (semMarcacao ? `, ${semMarcacao} sem marcação clara` : '') + '. Confira antes de salvar.');
+});
 
 /* ============================================================
    RESULTADOS
