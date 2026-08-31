@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Associação de Nomes aos Códigos de Prova</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.4/chart.umd.min.js"></script>
 <style>
   :root{
     --bg:#f4f6f8; --card:#ffffff; --border:#dde3ea; --text:#1f2937; --muted:#6b7280;
@@ -67,6 +68,49 @@
   .footer-actions{display:flex; gap:10px; margin-top:14px; flex-wrap:wrap;}
   .hint{font-size:.8rem; color:var(--muted); margin-top:6px;}
   .empty-state{color:var(--muted); font-size:.9rem; padding:20px; text-align:center;}
+
+  /* Tabs */
+  .tabs{display:flex; gap:4px; max-width:1100px; margin:0 auto; padding:0 20px; margin-top:-1px;}
+  .tab-btn{
+    background:rgba(255,255,255,.12); color:#fff; border:none; border-bottom:3px solid transparent;
+    padding:10px 18px; font-size:.9rem; font-weight:600; cursor:pointer; border-radius:8px 8px 0 0;
+  }
+  .tab-btn:hover{background:rgba(255,255,255,.22);}
+  .tab-btn.active{background:var(--bg); color:var(--primary-dark); border-bottom:3px solid var(--primary);}
+  .tabpanel{display:none;}
+  .tabpanel.active{display:block;}
+
+  /* Apresentação */
+  .present-title{font-size:1.2rem; font-weight:700; margin:0 0 2px;}
+  .present-sub{color:var(--muted); font-size:.9rem; margin:0 0 14px;}
+  th.sortable{cursor:pointer; user-select:none;}
+  th.sortable:hover{background:#e2e8f0;}
+  th.sortable .arrow{opacity:.4; font-size:.75em; margin-left:3px;}
+  th.sortable.sorted .arrow{opacity:1;}
+
+  /* Dashboard */
+  .stat-grid{display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:6px;}
+  .stat-box{background:#f8fafc; border:1px solid var(--border); border-radius:8px; padding:12px 14px;}
+  .stat-box .val{font-size:1.5rem; font-weight:700; color:var(--primary-dark); line-height:1.1;}
+  .stat-box .lbl{font-size:.78rem; color:var(--muted); margin-top:3px;}
+  .stat-box.warn .val{color:var(--warn);}
+  .stat-box.ok .val{color:var(--ok);}
+  .stat-box.danger .val{color:var(--danger);}
+  .charts-grid{display:grid; grid-template-columns:1fr 1fr; gap:18px; margin-top:14px;}
+  .chart-card{background:#fff; border:1px solid var(--border); border-radius:8px; padding:14px;}
+  .chart-card h3{margin:0 0 10px; font-size:.92rem; color:var(--text);}
+  .chart-card.tall canvas{max-height:420px;}
+  @media (max-width:800px){ .charts-grid{grid-template-columns:1fr;} }
+
+  input[type=number]{padding:8px 10px; border:1px solid var(--border); border-radius:6px; font-size:.9rem; width:90px;}
+
+  /* Print (Apresentação tab only) */
+  @media print{
+    header, .tabs, .card:not(.print-area), #cardAssociacao, .footer-actions, .toolbar button, .no-print{display:none !important;}
+    body{background:#fff;}
+    .print-area{border:none; box-shadow:none; padding:0;}
+    .table-scroll{max-height:none; overflow:visible; border:none;}
+  }
 </style>
 </head>
 <body>
@@ -76,7 +120,15 @@
   <p>Ligue cada código gerado na correção (grande bem / Gradepen) ao nome do aluno da turma — e exporte a planilha final em Excel.</p>
 </header>
 
+<div class="tabs">
+  <button class="tab-btn active" data-tab="tabAssociacao">🔗 Associação</button>
+  <button class="tab-btn" data-tab="tabApresentacao">📋 Apresentação da Turma</button>
+  <button class="tab-btn" data-tab="tabDashboard">📊 Dashboard de Resultados</button>
+</div>
+
 <div class="wrap">
+
+<div id="tabAssociacao" class="tabpanel active">
 
   <div class="card">
     <h2><span class="step-num">1</span> Turma</h2>
@@ -126,6 +178,62 @@
     </div>
   </div>
 
+</div><!-- /tabAssociacao -->
+
+<div id="tabApresentacao" class="tabpanel">
+  <div class="card print-area">
+    <div class="row" style="justify-content:space-between; align-items:flex-end;">
+      <div>
+        <p class="present-title" id="apresTitulo">Apresentação da Turma</p>
+        <p class="present-sub" id="apresSub">Complete a associação de nomes na aba anterior para ver a tabela aqui.</p>
+      </div>
+      <div class="row no-print">
+        <button class="secondary" id="btnImprimir">🖨️ Imprimir / Salvar PDF</button>
+      </div>
+    </div>
+    <div class="table-scroll">
+      <table id="tabelaApresentacao">
+        <thead><tr id="apresTheadRow"></tr></thead>
+        <tbody id="apresTbodyRows"></tbody>
+      </table>
+    </div>
+  </div>
+</div><!-- /tabApresentacao -->
+
+<div id="tabDashboard" class="tabpanel">
+  <div class="card">
+    <h2>📊 Resultados — <span id="dashTurmaNome">selecione uma turma</span></h2>
+    <p class="muted" id="dashAviso">Complete a associação de nomes na aba anterior para ver o dashboard aqui.</p>
+    <div class="row" id="dashControles" style="display:none; margin-bottom:6px;">
+      <div>
+        <label for="dashColunaNota">Coluna usada como nota/resultado</label>
+        <select id="dashColunaNota"></select>
+      </div>
+      <div>
+        <label for="dashCorte">Nota de corte (aprovação)</label>
+        <input type="number" id="dashCorte" step="0.1" value="6">
+      </div>
+    </div>
+    <div id="dashConteudo" style="display:none;">
+      <div class="stat-grid" id="dashStats"></div>
+      <div class="charts-grid">
+        <div class="chart-card">
+          <h3>Distribuição de notas</h3>
+          <canvas id="chartHistograma"></canvas>
+        </div>
+        <div class="chart-card">
+          <h3>Aprovados x Reprovados</h3>
+          <canvas id="chartAprovacao"></canvas>
+        </div>
+        <div class="chart-card tall" style="grid-column:1 / -1;">
+          <h3>Nota por aluno</h3>
+          <canvas id="chartPorAluno"></canvas>
+        </div>
+      </div>
+    </div>
+  </div>
+</div><!-- /tabDashboard -->
+
 </div>
 
 <script>
@@ -149,6 +257,206 @@ const btnLimpar = document.getElementById('btnLimpar');
 let headers = [];       // cabeçalho original da planilha de correção
 let dataRows = [];      // linhas de dados originais (arrays), incluindo o código na coluna 0
 let sourceFileName = '';
+
+// ---------- Abas ----------
+const tabBtns = document.querySelectorAll('.tab-btn');
+const tabPanels = document.querySelectorAll('.tabpanel');
+tabBtns.forEach(btn=>{
+  btn.addEventListener('click', ()=>{
+    tabBtns.forEach(b=>b.classList.toggle('active', b===btn));
+    tabPanels.forEach(p=>p.classList.toggle('active', p.id===btn.dataset.tab));
+    if(btn.dataset.tab === 'tabApresentacao') renderApresentacao();
+    if(btn.dataset.tab === 'tabDashboard') renderDashboard();
+  });
+});
+
+// ---------- Apresentação da Turma ----------
+const apresTitulo = document.getElementById('apresTitulo');
+const apresSub = document.getElementById('apresSub');
+const apresTheadRow = document.getElementById('apresTheadRow');
+const apresTbodyRows = document.getElementById('apresTbodyRows');
+const btnImprimir = document.getElementById('btnImprimir');
+let apresSortCol = 1; // 0=código, 1=nome, 2+=demais colunas
+let apresSortDir = 1;
+
+btnImprimir.addEventListener('click', ()=> window.print());
+
+// Monta a lista de resultados atuais (código, nome, demais colunas) a partir do que
+// foi preenchido na aba de Associação.
+function getResultados(){
+  const selects = Array.from(tbodyRows.querySelectorAll('select.name-select'));
+  return dataRows.map((r, idx)=>({
+    idx,
+    codigo: r[0],
+    nome: selects[idx] ? selects[idx].value : '',
+    resto: r.slice(1)
+  }));
+}
+
+function renderApresentacao(){
+  if(!dataRows.length){
+    apresTitulo.textContent = 'Apresentação da Turma';
+    apresSub.textContent = 'Complete a associação de nomes na aba anterior para ver a tabela aqui.';
+    apresTheadRow.innerHTML = '';
+    apresTbodyRows.innerHTML = '';
+    return;
+  }
+  const turma = turmaSelect.value;
+  apresTitulo.textContent = `Turma ${turma}`;
+  const resultados = getResultados();
+  const comNome = resultados.filter(r=>r.nome).length;
+  apresSub.textContent = `${comNome} de ${resultados.length} alunos com nome associado · ${sourceFileName || ''}`;
+
+  const cols = ['Nome do Aluno', headers[0]||'Código', ...headers.slice(1)];
+  apresTheadRow.innerHTML = cols.map((h,ci)=>
+    `<th class="sortable${apresSortCol===ci?' sorted':''}" data-col="${ci}">${h}<span class="arrow">${apresSortCol===ci?(apresSortDir>0?'▲':'▼'):'↕'}</span></th>`
+  ).join('');
+  apresTheadRow.querySelectorAll('th.sortable').forEach(th=>{
+    th.addEventListener('click', ()=>{
+      const col = Number(th.dataset.col);
+      apresSortDir = (apresSortCol===col) ? -apresSortDir : 1;
+      apresSortCol = col;
+      renderApresentacao();
+    });
+  });
+
+  const linhas = resultados.map(r=>[r.nome, r.codigo, ...r.resto]);
+  linhas.sort((a,b)=>{
+    const va = a[apresSortCol], vb = b[apresSortCol];
+    const na = Number(va), nb = Number(vb);
+    let cmp;
+    if(!isNaN(na) && !isNaN(nb) && va!=='' && vb!==''){ cmp = na-nb; }
+    else { cmp = String(va??'').localeCompare(String(vb??''), 'pt-BR'); }
+    return cmp*apresSortDir;
+  });
+
+  apresTbodyRows.innerHTML = linhas.map(l=>{
+    const [nome, codigo, ...resto] = l;
+    return `<tr>
+      <td>${nome || '<span class="muted">— sem nome —</span>'}</td>
+      <td class="code">${codigo}</td>
+      ${resto.map(v=>`<td class="nota">${v===null||v===undefined?'':v}</td>`).join('')}
+    </tr>`;
+  }).join('');
+}
+
+// ---------- Dashboard de Resultados ----------
+const dashTurmaNome = document.getElementById('dashTurmaNome');
+const dashAviso = document.getElementById('dashAviso');
+const dashControles = document.getElementById('dashControles');
+const dashConteudo = document.getElementById('dashConteudo');
+const dashColunaNota = document.getElementById('dashColunaNota');
+const dashCorte = document.getElementById('dashCorte');
+const dashStats = document.getElementById('dashStats');
+let chartHistograma=null, chartAprovacao=null, chartPorAluno=null;
+let dashColunaJaEscolhida = false;
+
+dashColunaNota.addEventListener('change', renderDashboard);
+dashCorte.addEventListener('input', renderDashboard);
+
+function renderDashboard(){
+  if(!dataRows.length){
+    dashTurmaNome.textContent = 'selecione uma turma';
+    dashAviso.style.display = 'block';
+    dashControles.style.display = 'none';
+    dashConteudo.style.display = 'none';
+    return;
+  }
+  dashAviso.style.display = 'none';
+  dashControles.style.display = 'flex';
+  dashConteudo.style.display = 'block';
+  dashTurmaNome.textContent = turmaSelect.value;
+
+  // popula seletor de coluna de nota (colunas além de código/nome), 1x por planilha carregada
+  const opcoesColuna = headers.slice(1);
+  const opcoesAtuais = Array.from(dashColunaNota.options).map(o=>o.value);
+  const mudouPlanilha = JSON.stringify(opcoesAtuais) !== JSON.stringify(opcoesColuna);
+  if(mudouPlanilha){
+    dashColunaNota.innerHTML = opcoesColuna.map((h,i)=>`<option value="${i}">${h}</option>`).join('');
+    // heurística: prioriza coluna com "nota" ou "total" no nome; senão usa a última
+    let idxPadrao = opcoesColuna.findIndex(h=>/nota|total|final/i.test(h));
+    if(idxPadrao===-1) idxPadrao = opcoesColuna.length-1;
+    dashColunaNota.value = String(Math.max(idxPadrao,0));
+    dashColunaJaEscolhida = true;
+  }
+  if(!opcoesColuna.length) return;
+
+  const colIdx = Number(dashColunaNota.value || 0);
+  const resultados = getResultados();
+  const comNome = resultados.filter(r=>r.nome);
+  const semNome = resultados.length - comNome.length;
+
+  // duplicatas de nome
+  const contagemNomes = {};
+  comNome.forEach(r=> contagemNomes[r.nome] = (contagemNomes[r.nome]||0)+1);
+  const duplicados = Object.values(contagemNomes).filter(c=>c>1).length;
+
+  const notas = resultados
+    .map(r=>({nome: r.nome || `(código ${r.codigo})`, nota: Number(r.resto[colIdx])}))
+    .filter(r=>!isNaN(r.nota));
+
+  const valores = notas.map(n=>n.nota);
+  const media = valores.length ? valores.reduce((a,b)=>a+b,0)/valores.length : 0;
+  const maior = valores.length ? Math.max(...valores) : 0;
+  const menor = valores.length ? Math.min(...valores) : 0;
+  const corte = Number(dashCorte.value) || 0;
+  const aprovados = valores.filter(v=>v>=corte).length;
+  const reprovados = valores.length - aprovados;
+
+  dashStats.innerHTML = `
+    <div class="stat-box"><div class="val">${resultados.length}</div><div class="lbl">Códigos na planilha</div></div>
+    <div class="stat-box ${semNome?'warn':'ok'}"><div class="val">${comNome.length}</div><div class="lbl">Com nome associado</div></div>
+    <div class="stat-box ok"><div class="val">${media.toFixed(2)}</div><div class="lbl">Média da turma</div></div>
+    <div class="stat-box"><div class="val">${maior}</div><div class="lbl">Maior nota</div></div>
+    <div class="stat-box danger"><div class="val">${menor}</div><div class="lbl">Menor nota</div></div>
+    <div class="stat-box ok"><div class="val">${aprovados}</div><div class="lbl">≥ ${corte} (aprovados)</div></div>
+    <div class="stat-box danger"><div class="val">${reprovados}</div><div class="lbl">&lt; ${corte} (reprovados)</div></div>
+    ${duplicados?`<div class="stat-box warn"><div class="val">${duplicados}</div><div class="lbl">Nomes duplicados</div></div>`:''}
+    ${semNome?`<div class="stat-box warn"><div class="val">${semNome}</div><div class="lbl">Sem nome associado</div></div>`:''}
+  `;
+
+  // histograma (5 faixas dinâmicas)
+  const nBins = 5;
+  const min = valores.length ? Math.min(...valores) : 0;
+  const max = valores.length ? Math.max(...valores) : 10;
+  const largura = (max-min) || 1;
+  const bins = new Array(nBins).fill(0);
+  const labelsBins = [];
+  for(let i=0;i<nBins;i++){
+    const ini = min + (largura*i/nBins);
+    const fim = min + (largura*(i+1)/nBins);
+    labelsBins.push(`${ini.toFixed(1)}–${fim.toFixed(1)}`);
+  }
+  valores.forEach(v=>{
+    let b = Math.floor(((v-min)/largura)*nBins);
+    if(b>=nBins) b = nBins-1;
+    if(b<0) b = 0;
+    bins[b]++;
+  });
+
+  if(chartHistograma) chartHistograma.destroy();
+  chartHistograma = new Chart(document.getElementById('chartHistograma'), {
+    type:'bar',
+    data:{ labels:labelsBins, datasets:[{ label:'Alunos', data:bins, backgroundColor:'#2563eb' }] },
+    options:{ plugins:{legend:{display:false}}, scales:{y:{beginAtZero:true, ticks:{precision:0}}} }
+  });
+
+  if(chartAprovacao) chartAprovacao.destroy();
+  chartAprovacao = new Chart(document.getElementById('chartAprovacao'), {
+    type:'doughnut',
+    data:{ labels:['Aprovados','Reprovados'], datasets:[{ data:[aprovados, reprovados], backgroundColor:['#16a34a','#dc2626'] }] },
+    options:{ plugins:{legend:{position:'bottom'}} }
+  });
+
+  const ordenados = [...notas].sort((a,b)=>b.nota-a.nota);
+  if(chartPorAluno) chartPorAluno.destroy();
+  chartPorAluno = new Chart(document.getElementById('chartPorAluno'), {
+    type:'bar',
+    data:{ labels:ordenados.map(n=>n.nome), datasets:[{ label:'Nota', data:ordenados.map(n=>n.nota),
+      backgroundColor: ordenados.map(n=> n.nota>=corte ? '#16a34a' : '#dc2626') }] },
+    options:{ indexAxis:'y', plugins:{legend:{display:false}}, scales:{x:{beginAtZero:true}} }
+  });
+}
 
 function normalize(s){
   return (s||'').toString().normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
@@ -267,6 +575,13 @@ function buildAssociationTable(){
   });
 
   updateProgress();
+  refreshDerivedViews();
+}
+
+// Atualiza as abas de Apresentação e Dashboard se estiverem visíveis (ou já visitadas)
+function refreshDerivedViews(){
+  if(document.getElementById('tabApresentacao').classList.contains('active')) renderApresentacao();
+  if(document.getElementById('tabDashboard').classList.contains('active')) renderDashboard();
 }
 
 function onNameChange(e){
@@ -274,6 +589,7 @@ function onNameChange(e){
   sel.classList.toggle('empty', sel.value === '');
   sel.classList.toggle('filled', sel.value !== '');
   updateProgress();
+  refreshDerivedViews();
 }
 
 function updateProgress(){
@@ -307,6 +623,7 @@ btnAutoOrdem.addEventListener('click', ()=>{
     s.classList.toggle('filled', s.value!=='');
   });
   updateProgress();
+  refreshDerivedViews();
 });
 
 btnLimpar.addEventListener('click', ()=>{
@@ -314,6 +631,7 @@ btnLimpar.addEventListener('click', ()=>{
     s.value=''; s.classList.add('empty'); s.classList.remove('filled');
   });
   updateProgress();
+  refreshDerivedViews();
 });
 
 turmaSelect.addEventListener('change', ()=>{
