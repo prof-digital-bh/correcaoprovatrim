@@ -364,6 +364,10 @@
         <button class="btn secondary" id="btn-ler-foto">📷 Ler folha de respostas (foto)</button>
         <input type="file" id="input-foto-folha" accept="image/*" capture="environment" style="display:none;">
       </div>
+      <div class="hint" id="cor-calibragem-status" style="display:none; margin-top:10px;">
+        <span class="pill">📐 Calibragem salva para esta prova</span>
+        <button class="btn secondary small" id="btn-limpar-calibragem" style="margin-left:6px;">Limpar calibragem</button>
+      </div>
     </div>
 
     <div class="card" id="cor-tabela-card" style="display:none;">
@@ -392,6 +396,7 @@
         <div style="display:flex; gap:10px;">
           <select id="filtro-turma-resultados" style="width:180px;"></select>
           <button class="btn" id="btn-exportar-excel">Exportar Excel (.xlsx)</button>
+          <button class="btn secondary" id="btn-exportar-doc">Exportar correção (Word)</button>
         </div>
       </div>
       <table id="tabela-resultados">
@@ -424,6 +429,10 @@
     <div style="overflow:auto; max-height:60vh; border:1px solid var(--paper-line); border-radius:4px;">
       <canvas id="foto-canvas" style="display:block; max-width:100%; touch-action:manipulation; cursor:crosshair;"></canvas>
     </div>
+    <label style="display:flex; align-items:center; gap:8px; text-transform:none; font-weight:400; letter-spacing:0; margin-top:14px;">
+      <input type="checkbox" id="chk-salvar-calibragem" checked style="width:auto; margin:0;">
+      Usar esta calibragem automaticamente nas próximas leituras desta prova
+    </label>
     <div style="display:flex; gap:10px; margin-top:12px; flex-wrap:wrap;">
       <button class="btn" id="btn-confirmar-foto" disabled>Confirmar leitura</button>
       <button class="btn secondary" id="btn-reiniciar-pontos">Reiniciar pontos</button>
@@ -629,7 +638,8 @@ const SEED_STUDENTS = [
 const state = {
   students: [],   // {id, nome, turma}
   gabaritos: {},  // id -> {id, tipo, questoes:[{num,letra,valor}], discursivas:[{num,valor}]}
-  results: []     // {id, alunoId, alunoNome, turma, provaId, tipo, respostas:{}, notasDisc:{}, notaObj, notaDisc, notaTotal, data}
+  results: [],    // {id, alunoId, alunoNome, turma, provaId, tipo, respostas:{}, notasDisc:{}, notaObj, notaDisc, notaTotal, data}
+  calibracoes: {} // gabaritoId -> {pontosFrac:[{x,y}x4]}  — calibragem da foto, reaproveitada nas próximas leituras da mesma prova
 };
 let uid = 1;
 const newId = () => 'id' + (uid++) + '_' + Math.random().toString(36).slice(2,7);
@@ -929,12 +939,25 @@ function refreshGabaritoSelector(){
   if(keep) sel.value = keep;
 }
 document.getElementById('cor-turma').addEventListener('change', refreshAlunoSelector);
-document.getElementById('cor-tipo').addEventListener('change', ()=>{ refreshGabaritoSelector(); document.getElementById('cor-tabela-card').style.display='none'; });
+document.getElementById('cor-tipo').addEventListener('change', ()=>{ refreshGabaritoSelector(); document.getElementById('cor-tabela-card').style.display='none'; atualizarIndicadorCalibragem(); });
 document.getElementById('cor-aluno').addEventListener('change', updateStepper);
 document.getElementById('cor-gabarito-select').addEventListener('change', ()=>{
   const id = document.getElementById('cor-gabarito-select').value;
   if(id) buildCorrecaoTable(id);
   updateStepper();
+  atualizarIndicadorCalibragem();
+});
+
+function atualizarIndicadorCalibragem(){
+  const gabaritoId = document.getElementById('cor-gabarito-select').value;
+  const status = document.getElementById('cor-calibragem-status');
+  status.style.display = (gabaritoId && state.calibracoes[gabaritoId]) ? 'block' : 'none';
+}
+document.getElementById('btn-limpar-calibragem').addEventListener('click', ()=>{
+  const gabaritoId = document.getElementById('cor-gabarito-select').value;
+  if(gabaritoId) delete state.calibracoes[gabaritoId];
+  atualizarIndicadorCalibragem();
+  toast('Calibragem removida. A próxima foto pedirá os 4 toques novamente.');
 });
 
 function updateStepper(){
@@ -1126,6 +1149,25 @@ function abrirFotoModal(){
   canvas.height = Math.round(FOTO.img.naturalHeight * escala);
   FOTO.scale = escala;
   ctx.drawImage(FOTO.img, 0, 0, canvas.width, canvas.height);
+
+  // se já existe calibragem salva para esta prova, aplica automaticamente
+  // (convertendo as frações salvas para pixels reais desta foto) e pula a marcação manual dos 4 pontos
+  const gabaritoId = document.getElementById('cor-gabarito-select').value;
+  const calib = gabaritoId && state.calibracoes[gabaritoId];
+  if(calib){
+    FOTO.pontos = calib.pontosFrac.map(p => ({
+      x: p.x * FOTO.img.naturalWidth,
+      y: p.y * FOTO.img.naturalHeight
+    }));
+    document.getElementById('chk-salvar-calibragem').checked = true;
+    document.getElementById('foto-modal-titulo').textContent = 'Calibragem aplicada automaticamente';
+    document.getElementById('foto-status').textContent = 'Calibragem desta prova reaproveitada. Confira se os 4 pontos batem com os cantos da grade e toque em "Confirmar leitura", ou em "Reiniciar pontos" para marcar manualmente de novo.';
+    document.getElementById('btn-confirmar-foto').disabled = false;
+    document.getElementById('foto-modal').classList.add('open');
+    redesenharFoto();
+    return;
+  }
+  document.getElementById('foto-modal-titulo').textContent = 'Toque nos 4 quadrados pretos dos cantos da grade';
   document.getElementById('foto-status').textContent = 'Toque na ordem: superior-esquerdo → superior-direito → inferior-esquerdo → inferior-direito.';
   document.getElementById('btn-confirmar-foto').disabled = true;
   document.getElementById('foto-modal').classList.add('open');
@@ -1165,6 +1207,7 @@ document.getElementById('btn-reiniciar-pontos').addEventListener('click', ()=>{
   FOTO.pontos = [];
   document.getElementById('btn-confirmar-foto').disabled = true;
   redesenharFoto();
+  document.getElementById('foto-modal-titulo').textContent = 'Toque nos 4 quadrados pretos dos cantos da grade';
   document.getElementById('foto-status').textContent = 'Toque na ordem: superior-esquerdo → superior-direito → inferior-esquerdo → inferior-direito.';
 });
 document.getElementById('btn-fechar-foto').addEventListener('click', fecharFotoModal);
@@ -1185,6 +1228,19 @@ document.getElementById('btn-confirmar-foto').addEventListener('click', ()=>{
   const g = state.gabaritos[gabaritoId];
   if(!g){ toast('Gabarito não encontrado.', true); fecharFotoModal(); return; }
   const nRows = g.questoes.length + g.discursivas.length;
+
+  // salva (ou atualiza) a calibragem desta prova para reaproveitar automaticamente nas próximas leituras
+  if(gabaritoId && document.getElementById('chk-salvar-calibragem').checked && FOTO.pontos.length === 4){
+    state.calibracoes[gabaritoId] = {
+      pontosFrac: FOTO.pontos.map(p => ({
+        x: p.x / FOTO.img.naturalWidth,
+        y: p.y / FOTO.img.naturalHeight
+      }))
+    };
+  } else if(gabaritoId && !document.getElementById('chk-salvar-calibragem').checked){
+    delete state.calibracoes[gabaritoId];
+  }
+  atualizarIndicadorCalibragem();
 
   // canvas de trabalho na resolução REAL da foto, para medir escurecimento
   const work = document.createElement('canvas');
@@ -1306,6 +1362,88 @@ document.getElementById('btn-exportar-excel').addEventListener('click', ()=>{
 });
 
 /* ============================================================
+   EXPORTAÇÃO EM WORD (.doc) — tabela com as marcações do aluno,
+   fundo verde nas questões certas e vermelho nas erradas
+   ============================================================ */
+function escHtml(s){
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+document.getElementById('btn-exportar-doc').addEventListener('click', ()=>{
+  if(state.results.length === 0){ toast('Não há resultados para exportar.', true); return; }
+  const filtro = document.getElementById('filtro-turma-resultados').value || 'Todas';
+  const list = state.results.filter(r=> filtro==='Todas' || r.turma===filtro)
+    .sort((a,b)=> a.turma.localeCompare(b.turma) || a.alunoNome.localeCompare(b.alunoNome));
+  if(list.length === 0){ toast('Não há resultados para essa turma.', true); return; }
+
+  let corpo = '';
+  list.forEach((r, idx)=>{
+    const g = state.gabaritos[r.provaId];
+    corpo += (idx>0 ? '<br clear="all" style="page-break-before:always;">' : '');
+    corpo += `<h2>${escHtml(r.alunoNome)} — Turma ${escHtml(r.turma)}</h2>
+    <p>Prova: <strong>${escHtml(r.provaId)}</strong> (${escHtml(r.tipo)}) &nbsp;|&nbsp; Corrigida em: ${escHtml(r.data)}</p>
+    <table>
+      <tr><th>Questão</th><th>Gabarito</th><th>Marcação do aluno</th><th>Resultado</th></tr>`;
+    if(g){
+      g.questoes.forEach(q=>{
+        const marcada = r.respostas ? r.respostas[q.num] : null;
+        const acertou = marcada === q.letra;
+        const classe = marcada ? (acertou ? 'acerto' : 'erro') : 'semmarcacao';
+        corpo += `<tr>
+          <td>Q.${q.num}</td>
+          <td>${escHtml(q.letra.toUpperCase())}</td>
+          <td class="${classe}">${marcada ? escHtml(marcada.toUpperCase()) : '—'}</td>
+          <td class="${classe}">${marcada ? (acertou ? 'Certo' : 'Errado') : 'Em branco'}</td>
+        </tr>`;
+      });
+      g.discursivas.forEach(d=>{
+        const nota = (r.notasDisc && r.notasDisc[d.num] !== undefined) ? r.notasDisc[d.num] : 0;
+        corpo += `<tr>
+          <td>Discursiva ${d.num}</td>
+          <td>—</td>
+          <td>—</td>
+          <td>${fmt(nota)} / ${fmt(d.valor)}</td>
+        </tr>`;
+      });
+    } else {
+      corpo += `<tr><td colspan="4">Gabarito da prova ${escHtml(r.provaId)} não encontrado.</td></tr>`;
+    }
+    corpo += `</table>
+    <p class="resumo"><strong>Nota objetiva:</strong> ${fmt(r.notaObj)} &nbsp;&nbsp; <strong>Nota discursiva:</strong> ${fmt(r.notaDisc)} &nbsp;&nbsp; <strong>Nota total:</strong> ${fmt(r.notaTotal)}</p>`;
+  });
+
+  const html = `<!DOCTYPE html>
+<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">
+<head>
+<meta charset="utf-8">
+<title>Correção de provas</title>
+<style>
+  body{ font-family: Calibri, Arial, sans-serif; font-size: 12pt; color:#1f2a44; }
+  h2{ font-family: Georgia, 'Times New Roman', serif; margin-bottom: 2px; }
+  table{ border-collapse: collapse; width: 100%; margin: 8px 0 14px; }
+  th, td{ border: 1px solid #999; padding: 5px 9px; text-align: center; font-size: 11pt; }
+  th{ background:#1f2a44; color:#fff; }
+  td.acerto{ background:#c8e6c9; }
+  td.erro{ background:#ffcdd2; }
+  td.semmarcacao{ background:#f0ead9; }
+  p.resumo{ margin-top:0; }
+</style>
+</head>
+<body>
+${corpo}
+</body>
+</html>`;
+
+  const blob = new Blob(['\ufeff', html], { type: 'application/msword' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const nomeArquivo = 'correcao_provas' + (filtro !== 'Todas' ? '_' + filtro.replace(/[^\w-]/g,'') : '') + '.doc';
+  a.href = url; a.download = nomeArquivo;
+  a.click();
+  URL.revokeObjectURL(url);
+  toast('Documento Word gerado.');
+});
+
+/* ============================================================
    DADOS (backup)
    ============================================================ */
 document.getElementById('btn-export-json').addEventListener('click', ()=>{
@@ -1329,7 +1467,8 @@ document.getElementById('input-import-json').addEventListener('change', (e)=>{
       state.students = data.students || [];
       state.gabaritos = data.gabaritos || {};
       state.results = data.results || [];
-      renderAlunos(); renderGabaritos(); renderResultados(); refreshCorrecaoSelectors();
+      state.calibracoes = data.calibracoes || {};
+      renderAlunos(); renderGabaritos(); renderResultados(); refreshCorrecaoSelectors(); atualizarIndicadorCalibragem();
       toast('Backup importado com sucesso.');
     }catch(err){
       toast('Arquivo inválido.', true);
@@ -1340,8 +1479,8 @@ document.getElementById('input-import-json').addEventListener('change', (e)=>{
 });
 document.getElementById('btn-clear-all').addEventListener('click', ()=>{
   if(!confirm('Isso apagará alunos, gabaritos e resultados desta sessão. Continuar?')) return;
-  state.students = []; state.gabaritos = {}; state.results = [];
-  renderAlunos(); renderGabaritos(); renderResultados(); refreshCorrecaoSelectors();
+  state.students = []; state.gabaritos = {}; state.results = []; state.calibracoes = {};
+  renderAlunos(); renderGabaritos(); renderResultados(); refreshCorrecaoSelectors(); atualizarIndicadorCalibragem();
   toast('Dados apagados.');
 });
 
@@ -1352,6 +1491,7 @@ renderAlunos();
 renderGabaritos();
 refreshCorrecaoSelectors();
 renderResultados();
+atualizarIndicadorCalibragem();
 </script>
 </body>
 </html>
