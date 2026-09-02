@@ -68,6 +68,10 @@
   .footer-actions{display:flex; gap:10px; margin-top:14px; flex-wrap:wrap;}
   .hint{font-size:.8rem; color:var(--muted); margin-top:6px;}
   .empty-state{color:var(--muted); font-size:.9rem; padding:20px; text-align:center;}
+  tr.locked-row td{background:#f8fafc;}
+  .locked-name{font-weight:600;}
+  .pill.turma-pill{background:#e0e7ff; color:#3730a3; margin-left:6px;}
+  .lock-icon{opacity:.55; font-size:.8em; margin-left:4px;}
 
   /* Tabs */
   .tabs{display:flex; gap:4px; max-width:1100px; margin:0 auto; padding:0 20px; margin-top:-1px;}
@@ -257,6 +261,10 @@ const btnLimpar = document.getElementById('btnLimpar');
 let headers = [];       // cabeçalho original da planilha de correção
 let dataRows = [];      // linhas de dados originais (arrays), incluindo o código na coluna 0
 let sourceFileName = '';
+// Associações persistem entre trocas de turma: { nome:'', turma:'' } por linha (índice = idx de dataRows).
+// Uma linha só pode ser editada quando associations[idx].turma === turmaSelect.value (ou ainda vazia).
+// Se já tiver nome vinculado em OUTRA turma, ela aparece travada (sem select) ao navegar por outras turmas.
+let associations = [];
 
 // ---------- Abas ----------
 const tabBtns = document.querySelectorAll('.tab-btn');
@@ -284,13 +292,18 @@ btnImprimir.addEventListener('click', ()=> window.print());
 // Monta a lista de resultados atuais (código, nome, demais colunas) a partir do que
 // foi preenchido na aba de Associação.
 function getResultados(){
-  const selects = Array.from(tbodyRows.querySelectorAll('select.name-select'));
-  return dataRows.map((r, idx)=>({
-    idx,
-    codigo: r[0],
-    nome: selects[idx] ? selects[idx].value : '',
-    resto: r.slice(1)
-  }));
+  return dataRows.map((r, idx)=>{
+    const a = associations[idx] || {nome:'', turma:''};
+    return { idx, codigo: r[0], nome: a.nome, turma: a.turma, resto: r.slice(1) };
+  });
+}
+
+// Resultados já associados e pertencentes à turma atualmente selecionada
+// (Apresentação e Dashboard mostram só a turma selecionada, já que os
+// mesmos códigos podem estar associados a nomes de turmas diferentes).
+function getResultadosDaTurma(){
+  const turmaAtual = turmaSelect.value;
+  return getResultados().filter(r=>r.turma === turmaAtual);
 }
 
 function renderApresentacao(){
@@ -303,9 +316,9 @@ function renderApresentacao(){
   }
   const turma = turmaSelect.value;
   apresTitulo.textContent = `Turma ${turma}`;
-  const resultados = getResultados();
+  const resultados = getResultadosDaTurma();
   const comNome = resultados.filter(r=>r.nome).length;
-  apresSub.textContent = `${comNome} de ${resultados.length} alunos com nome associado · ${sourceFileName || ''}`;
+  apresSub.textContent = `${comNome} aluno(s) da turma ${turma} com nome associado · ${sourceFileName || ''}`;
 
   const cols = ['Nome do Aluno', headers[0]||'Código', ...headers.slice(1)];
   apresTheadRow.innerHTML = cols.map((h,ci)=>
@@ -382,7 +395,7 @@ function renderDashboard(){
   if(!opcoesColuna.length) return;
 
   const colIdx = Number(dashColunaNota.value || 0);
-  const resultados = getResultados();
+  const resultados = getResultadosDaTurma();
   const comNome = resultados.filter(r=>r.nome);
   const semNome = resultados.length - comNome.length;
 
@@ -404,15 +417,14 @@ function renderDashboard(){
   const reprovados = valores.length - aprovados;
 
   dashStats.innerHTML = `
-    <div class="stat-box"><div class="val">${resultados.length}</div><div class="lbl">Códigos na planilha</div></div>
-    <div class="stat-box ${semNome?'warn':'ok'}"><div class="val">${comNome.length}</div><div class="lbl">Com nome associado</div></div>
+    <div class="stat-box ok"><div class="val">${comNome.length}</div><div class="lbl">Alunos desta turma com nome associado</div></div>
+    <div class="stat-box"><div class="val">${dataRows.length}</div><div class="lbl">Total de códigos na planilha</div></div>
     <div class="stat-box ok"><div class="val">${media.toFixed(2)}</div><div class="lbl">Média da turma</div></div>
     <div class="stat-box"><div class="val">${maior}</div><div class="lbl">Maior nota</div></div>
     <div class="stat-box danger"><div class="val">${menor}</div><div class="lbl">Menor nota</div></div>
     <div class="stat-box ok"><div class="val">${aprovados}</div><div class="lbl">≥ ${corte} (aprovados)</div></div>
     <div class="stat-box danger"><div class="val">${reprovados}</div><div class="lbl">&lt; ${corte} (reprovados)</div></div>
-    ${duplicados?`<div class="stat-box warn"><div class="val">${duplicados}</div><div class="lbl">Nomes duplicados</div></div>`:''}
-    ${semNome?`<div class="stat-box warn"><div class="val">${semNome}</div><div class="lbl">Sem nome associado</div></div>`:''}
+    ${duplicados?`<div class="stat-box warn"><div class="val">${duplicados}</div><div class="lbl">Nomes duplicados nesta turma</div></div>`:''}
   `;
 
   // histograma (5 faixas dinâmicas)
@@ -532,6 +544,7 @@ fileCorrecao.addEventListener('change', (e)=>{
         dataRows.push(r);
       }
       if(!dataRows.length){ alert('Nenhuma linha de código encontrada na primeira coluna.'); return; }
+      associations = dataRows.map(()=>({nome:'', turma:''}));
       buildAssociationTable();
     }catch(err){
       alert('Erro ao ler o arquivo: '+err.message);
@@ -551,21 +564,44 @@ function buildAssociationTable(){
   theadRow.innerHTML = `<th style="width:60px">#</th><th>${headers[0]||'Código'}</th><th>Nome do Aluno</th>` +
     headers.slice(1).map(h=>`<th>${h}</th>`).join('');
 
+  renderAssocRows();
+}
+
+// Redesenha só as linhas (chamada ao trocar de turma), preservando as associações já feitas.
+// Um código já vinculado a um nome de OUTRA turma aparece travado (nome fixo, sem select) —
+// para editá-lo é preciso voltar a selecionar a turma à qual aquele nome pertence.
+function renderAssocRows(){
+  const turmaAtual = turmaSelect.value;
   const alunos = currentAlunos();
 
   tbodyRows.innerHTML = dataRows.map((r, idx)=>{
     const code = r[0];
-    const options = ['<option value="">— selecionar —</option>']
-      .concat(alunos.map(n=>`<option value="${n.replace(/"/g,'&quot;')}">${n}</option>`))
-      .join('');
+    const assoc = associations[idx] || {nome:'', turma:''};
+    const travado = !!(assoc.nome && assoc.turma && assoc.turma !== turmaAtual);
+
+    let nomeCell;
+    if(travado){
+      nomeCell = `<td><span class="locked-name">${assoc.nome}</span><span class="pill turma-pill">${assoc.turma}</span><span class="lock-icon" title="Vinculado à turma ${assoc.turma}. Selecione essa turma para editar.">🔒</span></td>`;
+    }else{
+      const options = ['<option value="">— selecionar —</option>']
+        .concat(alunos.map(n=>{
+          const sel = n===assoc.nome ? ' selected' : '';
+          return `<option value="${n.replace(/"/g,'&quot;')}"${sel}>${n}</option>`;
+        }))
+        .join('');
+      const filledClass = assoc.nome ? 'filled' : 'empty';
+      nomeCell = `<td><select class="name-select ${filledClass}" data-idx="${idx}">${options}</select></td>`;
+    }
+
     const restCols = headers.slice(1).map((h,ci)=>{
       const v = r[ci+1];
       return `<td class="nota">${v===null||v===undefined? '' : v}</td>`;
     }).join('');
-    return `<tr data-idx="${idx}">
+
+    return `<tr data-idx="${idx}" class="${travado?'locked-row':''}">
       <td>${idx+1}</td>
       <td class="code">${code}</td>
-      <td><select class="name-select empty" data-idx="${idx}">${options}</select></td>
+      ${nomeCell}
       ${restCols}
     </tr>`;
   }).join('');
@@ -586,23 +622,26 @@ function refreshDerivedViews(){
 
 function onNameChange(e){
   const sel = e.target;
-  sel.classList.toggle('empty', sel.value === '');
-  sel.classList.toggle('filled', sel.value !== '');
+  const idx = Number(sel.dataset.idx);
+  const nome = sel.value;
+  associations[idx] = nome ? {nome, turma: turmaSelect.value} : {nome:'', turma:''};
+  sel.classList.toggle('empty', nome === '');
+  sel.classList.toggle('filled', nome !== '');
   updateProgress();
   refreshDerivedViews();
 }
 
 function updateProgress(){
-  const selects = Array.from(tbodyRows.querySelectorAll('select.name-select'));
-  const total = selects.length;
-  const preenchidos = selects.filter(s=>s.value!=='').length;
+  const total = associations.length;
+  const preenchidos = associations.filter(a=>a.nome).length;
 
-  // marca duplicatas
+  // marca duplicatas (considerando todas as turmas, não só a visível)
   const counts = {};
-  selects.forEach(s=>{ if(s.value) counts[s.value] = (counts[s.value]||0)+1; });
-  selects.forEach(s=>{
-    const tr = s.closest('tr');
-    tr.classList.toggle('duplicate', s.value && counts[s.value] > 1);
+  associations.forEach(a=>{ if(a.nome) counts[a.nome] = (counts[a.nome]||0)+1; });
+  tbodyRows.querySelectorAll('tr[data-idx]').forEach(tr=>{
+    const idx = Number(tr.dataset.idx);
+    const a = associations[idx];
+    tr.classList.toggle('duplicate', !!(a && a.nome && counts[a.nome] > 1));
   });
   const temDuplicata = Object.values(counts).some(c=>c>1);
 
@@ -616,33 +655,39 @@ function updateProgress(){
 btnAutoOrdem.addEventListener('click', ()=>{
   const alunos = currentAlunos();
   if(!alunos.length){ alert('Nenhum aluno na turma selecionada.'); return; }
-  const selects = tbodyRows.querySelectorAll('select.name-select');
-  selects.forEach((s, i)=>{
-    s.value = alunos[i] !== undefined ? alunos[i] : '';
-    s.classList.toggle('empty', s.value==='');
-    s.classList.toggle('filled', s.value!=='');
+  const turmaAtual = turmaSelect.value;
+  let ai = 0;
+  dataRows.forEach((r, idx)=>{
+    const assoc = associations[idx] || {nome:'', turma:''};
+    const travado = assoc.nome && assoc.turma && assoc.turma !== turmaAtual;
+    if(travado) return; // não mexe em códigos já vinculados a outra turma
+    const nome = alunos[ai] !== undefined ? alunos[ai] : '';
+    associations[idx] = nome ? {nome, turma: turmaAtual} : {nome:'', turma:''};
+    ai++;
   });
-  updateProgress();
-  refreshDerivedViews();
+  renderAssocRows();
 });
 
 btnLimpar.addEventListener('click', ()=>{
-  tbodyRows.querySelectorAll('select.name-select').forEach(s=>{
-    s.value=''; s.classList.add('empty'); s.classList.remove('filled');
+  // Limpa somente as associações feitas na turma atualmente selecionada;
+  // nomes vinculados em outras turmas permanecem intactos.
+  const turmaAtual = turmaSelect.value;
+  associations.forEach((a, idx)=>{
+    if(a.turma === turmaAtual){
+      associations[idx] = {nome:'', turma:''};
+    }
   });
-  updateProgress();
-  refreshDerivedViews();
+  renderAssocRows();
 });
 
 turmaSelect.addEventListener('change', ()=>{
-  if(dataRows.length) buildAssociationTable();
+  if(dataRows.length) renderAssocRows();
 });
 
 btnExportar.addEventListener('click', ()=>{
-  const selects = Array.from(tbodyRows.querySelectorAll('select.name-select'));
   const outHeaders = [headers[0]||'Código', 'Nome', ...headers.slice(1)];
   const outRows = dataRows.map((r, idx)=>{
-    const nome = selects[idx] ? selects[idx].value : '';
+    const nome = associations[idx] ? associations[idx].nome : '';
     return [r[0], nome, ...r.slice(1)];
   });
   const ws = XLSX.utils.aoa_to_sheet([outHeaders, ...outRows]);
